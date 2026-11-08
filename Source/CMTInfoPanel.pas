@@ -35,6 +35,7 @@ type
 
     // Métodos internos
     procedure AjustarAlturaValor;
+    function Escala(const APixels: Integer): Integer;
 
     procedure SetTitleFont(Value: TFont);
     procedure SetValueFont(Value: TFont);
@@ -87,6 +88,9 @@ type
 procedure Register;
 
 implementation
+
+uses
+  Winapi.Windows, System.Math;
 
 procedure Register;
 begin
@@ -174,42 +178,47 @@ begin
   Canvas.FillRect(Rect(0, 0, FBarWidth, Height));
 end;
 
+// Medidas do layout sao a 96 DPI: acompanham o DPI do monitor
+function TCMTInfoPanel.Escala(const APixels: Integer): Integer;
+begin
+  Result := MulDiv(APixels, CurrentPPI, 96);
+end;
+
 procedure TCMTInfoPanel.Resize;
 begin
   inherited;
 
   // Título
-  FTitleLabel.Left := FBarWidth + 10;
-  FTitleLabel.Top  := TITLE_TOP_PADDING;
+  FTitleLabel.Left := FBarWidth + Escala(10);
+  FTitleLabel.Top  := Escala(TITLE_TOP_PADDING);
 
   // Valor
-  FValueEdit.Left  := FBarWidth + 10;
-  FValueEdit.Width := Width - FBarWidth - 20;
+  FValueEdit.Left  := FBarWidth + Escala(10);
+  FValueEdit.Width := Width - FBarWidth - Escala(20);
 
   AjustarAlturaValor;
 end;
 
+// O valor comeca onde o titulo termina de verdade. O rotulo do titulo se ajusta a fonte (com o pe
+// do g, p, q); a caixa do valor e um controle com janela e fica por cima dele, entao, se comecasse
+// na altura fixa TITLE_HEIGHT, cortava o pe das letras com fonte ou DPI maiores.
 procedure TCMTInfoPanel.AjustarAlturaValor;
 var
-  TextHeight, AreaDisponivel, ValorTop: Integer;
+  TextHeight, AreaDisponivel, ValorTop, FimTitulo: Integer;
 begin
   Canvas.Font.Assign(FValueFont);
 
   TextHeight := Canvas.TextHeight('Hg');
-  FValueEdit.Height := TextHeight + 6;
+  FValueEdit.Height := TextHeight + Escala(6);
 
-  AreaDisponivel :=
-    Height -
-    (TITLE_TOP_PADDING + TITLE_HEIGHT) -
-    BOTTOM_PADDING;
+  FimTitulo := FTitleLabel.Top + Max(FTitleLabel.Height, Escala(TITLE_HEIGHT));
 
-  ValorTop :=
-    TITLE_TOP_PADDING +
-    TITLE_HEIGHT +
-    (AreaDisponivel - FValueEdit.Height) div 2;
+  AreaDisponivel := Height - FimTitulo - Escala(BOTTOM_PADDING);
 
-  if ValorTop < TITLE_TOP_PADDING + TITLE_HEIGHT then
-    ValorTop := TITLE_TOP_PADDING + TITLE_HEIGHT;
+  ValorTop := FimTitulo + (AreaDisponivel - FValueEdit.Height) div 2;
+
+  if ValorTop < FimTitulo then
+    ValorTop := FimTitulo;
 
   FValueEdit.Top := ValorTop;
 end;
@@ -218,7 +227,12 @@ procedure TCMTInfoPanel.SetTitleFont(Value: TFont);
 begin
   FTitleFont.Assign(Value);
   if Assigned(FTitleLabel) then
+  begin
     FTitleLabel.Font.Assign(FTitleFont);
+    // fonte maior deixa o titulo mais alto: o valor desce junto
+    if Assigned(FValueEdit) and not (csLoading in ComponentState) then
+      AjustarAlturaValor;
+  end;
 end;
 
 procedure TCMTInfoPanel.SetValueFont(Value: TFont);
