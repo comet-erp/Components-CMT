@@ -531,8 +531,10 @@ begin
   Canvas.Brush.Color := BgColor;
   Canvas.Pen.Style := psClear;
 
+  // Sem caneta o RoundRect nao pinta a ultima coluna nem a ultima linha: o +1 cobre o
+  // botao inteiro (senao sobra um contorno de 1px com a cor do que esta atras).
   Canvas.RoundRect(
-    R.Left, R.Top, R.Right, R.Bottom,
+    R.Left, R.Top, R.Right + 1, R.Bottom + 1,
     FCornerRadius, FCornerRadius
   );
 
