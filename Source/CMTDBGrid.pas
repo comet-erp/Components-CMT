@@ -5,7 +5,7 @@ interface
 uses
   System.SysUtils, System.Classes, Vcl.Controls, Vcl.Grids, Vcl.DBGrids,
   Winapi.Windows, Winapi.Messages, Vcl.Forms, Vcl.Graphics, Data.DB, Math,
-  System.Generics.Collections;
+  System.Generics.Collections, System.TypInfo;
 
 const
   WM_CMT_AJUSTAR_COLUNAS = WM_USER + 101;
@@ -30,6 +30,10 @@ type
     FColunasTravadas: TDictionary<TColumn, Boolean>;
     FFixedColumnNames: TStrings;
     FFlexColumnNames: TStrings;
+    FOrdenarAoClicarTitulo: Boolean;
+    FCampoOrdenado: string;
+    FOrdemDecrescente: Boolean;
+    procedure AtualizarSetasTitulo;
     procedure SetAutoSizeColumns(const Value: Boolean);
     procedure AdjustColumnWidths;
     procedure SetAutoFitColumns(const Value: Boolean);
@@ -47,6 +51,7 @@ type
     procedure Paint; override;
     procedure LinkActive(Value: Boolean); override;
     procedure ColWidthsChanged; override;
+    procedure TitleClick(Column: TColumn); override;
   public
     constructor Create(AOwner: TComponent); override;
     destructor destroy; override;
@@ -61,6 +66,11 @@ type
     property AutoFitColumns: Boolean read FAutoFitColumns write SetAutoFitColumns default False;
     property FixedColumnNames: TStrings read FFixedColumnNames write FFixedColumnNames;
     property FlexColumnNames: TStrings read FFlexColumnNames write FFlexColumnNames;
+    // Clicar no titulo ordena o que esta carregado no dataset (1o clique crescente,
+    // 2o decrescente), pelo IndexFieldNames. Nao ordena quando a tela trata o
+    // OnTitleClick, com o registro em edicao ou quando o dataset nao aceita.
+    property OrdenarAoClicarTitulo: Boolean read FOrdenarAoClicarTitulo
+      write FOrdenarAoClicarTitulo default True;
   end;
 
 // Regra pura do AutoFitColumns: cada coluna recebe o necessario e a sobra vai para as
@@ -187,6 +197,7 @@ begin
   Color := clWhite;
 
   FAutoSizeColumns := False;
+  FOrdenarAoClicarTitulo := True;
   FMedidas := TDictionary<TColumn, Integer>.Create;
   FLargurasAplicadas := TDictionary<TColumn, Integer>.Create;
   FColunasTravadas := TDictionary<TColumn, Boolean>.Create;
@@ -481,6 +492,76 @@ begin
     FAjustePendente := True;
     PostMessage(Handle, WM_CMT_AJUSTAR_COLUNAS, 0, 0);
   end;
+end;
+
+const
+  SETA_CRESCENTE = ' ' + #$25B2;
+  SETA_DECRESCENTE = ' ' + #$25BC;
+
+function TituloSemSeta(const ATitulo: string): string;
+begin
+  Result := ATitulo;
+  if Result.EndsWith(SETA_CRESCENTE) or Result.EndsWith(SETA_DECRESCENTE) then
+    SetLength(Result, Length(Result) - Length(SETA_CRESCENTE));
+end;
+
+procedure TCMTDBGrid.AtualizarSetasTitulo;
+var
+  vIndice: Integer;
+  vColuna: TColumn;
+  vTitulo: string;
+begin
+  for vIndice := 0 to Columns.Count - 1 do
+  begin
+    vColuna := Columns[vIndice];
+    vTitulo := TituloSemSeta(vColuna.Title.Caption);
+    if (FCampoOrdenado <> '') and SameText(vColuna.FieldName, FCampoOrdenado) then
+      if FOrdemDecrescente then
+        vTitulo := vTitulo + SETA_DECRESCENTE
+      else
+        vTitulo := vTitulo + SETA_CRESCENTE;
+    if vColuna.Title.Caption <> vTitulo then
+      vColuna.Title.Caption := vTitulo;
+  end;
+end;
+
+procedure TCMTDBGrid.TitleClick(Column: TColumn);
+var
+  vDataSet: TDataSet;
+  vDecrescente: Boolean;
+  vIndice: string;
+begin
+  inherited;
+  // a tela que trata o clique do titulo continua com a ordenacao dela
+  if (not FOrdenarAoClicarTitulo) or Assigned(OnTitleClick) then
+    Exit;
+  if (Column = nil) or (Column.Field = nil) or (Column.Field.FieldKind <> fkData) then
+    Exit;
+  if (DataSource = nil) or (DataSource.DataSet = nil) then
+    Exit;
+  vDataSet := DataSource.DataSet;
+  if (not vDataSet.Active) or (vDataSet.State in dsEditModes) then
+    Exit;
+  if not IsPublishedProp(vDataSet, 'IndexFieldNames') then
+    Exit;
+
+  // mesma coluna alterna; coluna nova comeca crescente
+  vDecrescente := SameText(Column.FieldName, FCampoOrdenado) and not FOrdemDecrescente;
+  vIndice := Column.FieldName;
+  if vDecrescente then
+    vIndice := vIndice + ':D';
+  try
+    SetStrProp(vDataSet, 'IndexFieldNames', vIndice);
+  except
+    // dataset que nao aceita o indice (ex.: decrescente fora da FireDAC): fica como estava
+    Exit;
+  end;
+
+  FCampoOrdenado := Column.FieldName;
+  FOrdemDecrescente := vDecrescente;
+  AtualizarSetasTitulo;
+  // o registro atual seguiria para a nova posicao dele: a selecao volta para o topo
+  vDataSet.First;
 end;
 
 procedure TCMTDBGrid.Loaded;
