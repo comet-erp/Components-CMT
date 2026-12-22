@@ -27,6 +27,7 @@ type
     procedure SetText(const Value: string);
 
     procedure CMExit(var Message: TMessage); message CM_EXIT;
+    procedure WMLButtonUp(var Message: TWMLButtonUp); message WM_LBUTTONUP;
     function ValidateIP(const AValue: string): Boolean;
 
   public
@@ -39,13 +40,49 @@ type
     property MaskType: TMaskType read FMaskType write SetMaskType;
   end;
 
+// Onde o cursor deve ficar depois de um clique num campo com mascara: na primeira posicao ainda
+// vazia, se o clique caiu depois dela; senao onde foi clicado. ATexto e o texto com a mascara
+// (EditText) e AVazio o caractere que ela mostra no lugar vazio
+function PosicaoDoClique(const ATexto: string; const AVazio: Char;
+  const AInicio, AFim: Integer): Integer;
+
 procedure Register;
 
 implementation
 
+uses
+  System.MaskUtils;
+
 procedure Register;
 begin
   RegisterComponents('CMT', [TCMTMaskEdit]);
+end;
+
+function PosicaoDoClique(const ATexto: string; const AVazio: Char;
+  const AInicio, AFim: Integer): Integer;
+var
+  vIndice, vPrimeiroVazio: Integer;
+  vTemDigito: Boolean;
+begin
+  vPrimeiroVazio := -1;
+  vTemDigito := False;
+  for vIndice := 1 to Length(ATexto) do
+    if (ATexto[vIndice] = AVazio) or (ATexto[vIndice] = ' ') then
+    begin
+      if vPrimeiroVazio < 0 then
+        vPrimeiroVazio := vIndice - 1;
+    end
+    else if CharInSet(ATexto[vIndice], ['0'..'9']) then
+      vTemDigito := True;
+
+  Result := AInicio;
+  if (vPrimeiroVazio < 0) or (AInicio <= vPrimeiroVazio) then
+    Exit;
+  // trecho selecionado de proposito, num campo com digitos, fica como esta
+  // (o cursor da mascara ja seleciona um caractere)
+  if vTemDigito and (AFim - AInicio > 1) then
+    Exit;
+  Result := vPrimeiroVazio;
 end;
 
 constructor TCMTMaskEdit.Create(AOwner: TComponent);
@@ -198,6 +235,20 @@ begin
       exit(False);
 
   Result := True;
+end;
+
+{ CLIQUE }
+procedure TCMTMaskEdit.WMLButtonUp(var Message: TWMLButtonUp);
+var
+  vInicio, vFim, vPosicao: Integer;
+begin
+  inherited;
+  if not IsMasked then
+    Exit;
+  GetSel(vInicio, vFim);
+  vPosicao := PosicaoDoClique(EditText, MaskGetMaskBlank(EditMask), vInicio, vFim);
+  if vPosicao <> vInicio then
+    SetCursor(vPosicao);
 end;
 
 procedure TCMTMaskEdit.CMExit(var Message: TMessage);
