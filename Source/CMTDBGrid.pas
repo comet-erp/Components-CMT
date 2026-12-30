@@ -34,6 +34,8 @@ type
     FCampoOrdenado: string;
     FOrdemDecrescente: Boolean;
     procedure AtualizarSetasTitulo;
+    procedure RemoverIndiceNumerico(const ADataSet: TDataSet);
+    function OrdenarComoNumero(const ACampo: TField; const ADecrescente: Boolean): Boolean;
     procedure SetAutoSizeColumns(const Value: Boolean);
     procedure AdjustColumnWidths;
     procedure SetAutoFitColumns(const Value: Boolean);
@@ -69,6 +71,8 @@ type
     // Clicar no titulo ordena o que esta carregado no dataset (1o clique crescente,
     // 2o decrescente), pelo IndexFieldNames. Nao ordena quando a tela trata o
     // OnTitleClick, com o registro em edicao ou quando o dataset nao aceita.
+    // Coluna de texto so com numeros ordena como numero (1, 2, 10) quando o dataset
+    // aceita indice por expressao (FireDAC, com FireDAC.Stan.ExprFuncs no programa).
     property OrdenarAoClicarTitulo: Boolean read FOrdenarAoClicarTitulo
       write FOrdenarAoClicarTitulo default True;
   end;
@@ -77,6 +81,13 @@ type
 // flexiveis nao travadas (sem nenhuma, para todas as nao travadas), proporcionalmente.
 function CalcularLargurasColunas(const AColunas: TArray<TCMTColunaAjuste>;
   const ADisponivel: Integer): TArray<Integer>;
+
+// Texto feito so de digitos (vazio nao conta): '10' e '000' sim, '1.01.02' e 'A1' nao.
+function TextoSoDigitos(const ATexto: string): Boolean;
+
+// Campo de texto em que todos os valores preenchidos sao numeros. Percorre o dataset
+// sem avisar a tela e devolve o registro atual ao lugar.
+function CampoTextoSoComNumeros(const ACampo: TField): Boolean;
 
 procedure Register;
 
@@ -505,6 +516,111 @@ begin
     SetLength(Result, Length(Result) - Length(SETA_CRESCENTE));
 end;
 
+function TextoSoDigitos(const ATexto: string): Boolean;
+var
+  vCaractere: Char;
+begin
+  Result := ATexto <> '';
+  for vCaractere in ATexto do
+    if (vCaractere < '0') or (vCaractere > '9') then
+      Exit(False);
+end;
+
+function CampoTextoSoComNumeros(const ACampo: TField): Boolean;
+var
+  vDataSet: TDataSet;
+  vAntesRolar, vDepoisRolar: TDataSetNotifyEvent;
+  vPosicao: TBookmark;
+  vTexto: string;
+begin
+  Result := False;
+  if not (ACampo.DataType in [ftString, ftFixedChar, ftWideString, ftFixedWideChar]) then
+    Exit;
+  vDataSet := ACampo.DataSet;
+  if vDataSet.IsEmpty then
+    Exit;
+
+  // a tela nao pode reagir a cada linha lida (ex.: carregar o detalhe do registro)
+  vAntesRolar := vDataSet.BeforeScroll;
+  vDepoisRolar := vDataSet.AfterScroll;
+  vDataSet.DisableControls;
+  try
+    vDataSet.BeforeScroll := nil;
+    vDataSet.AfterScroll := nil;
+    vPosicao := vDataSet.GetBookmark;
+    try
+      vDataSet.First;
+      while not vDataSet.Eof do
+      begin
+        vTexto := ACampo.AsString;
+        if vTexto <> '' then
+        begin
+          Result := TextoSoDigitos(vTexto);
+          if not Result then
+            Break;
+        end;
+        vDataSet.Next;
+      end;
+    finally
+      vDataSet.GotoBookmark(vPosicao);
+    end;
+  finally
+    vDataSet.BeforeScroll := vAntesRolar;
+    vDataSet.AfterScroll := vDepoisRolar;
+    vDataSet.EnableControls;
+  end;
+end;
+
+const
+  INDICE_NUMERICO = 'CMTNumerico';
+
+procedure TCMTDBGrid.RemoverIndiceNumerico(const ADataSet: TDataSet);
+var
+  vIndices: TCollection;
+  vPosicao: Integer;
+begin
+  if not IsPublishedProp(ADataSet, 'Indexes') then
+    Exit;
+  vIndices := GetObjectProp(ADataSet, 'Indexes') as TCollection;
+  for vPosicao := vIndices.Count - 1 downto 0 do
+    if IsPublishedProp(vIndices.Items[vPosicao], 'Name') and
+       SameText(GetStrProp(vIndices.Items[vPosicao], 'Name'), INDICE_NUMERICO) then
+      vIndices.Delete(vPosicao);
+end;
+
+// Indice por expressao que completa o texto com zeros a esquerda: '2' vem antes de '10'
+// sem mudar o que aparece na tela. Por RTTI, para o pacote nao depender da FireDAC.
+// Devolve False quando nao se aplica; a coluna entao ordena pelo proprio campo.
+function TCMTDBGrid.OrdenarComoNumero(const ACampo: TField;
+  const ADecrescente: Boolean): Boolean;
+var
+  vDataSet: TDataSet;
+  vIndice: TCollectionItem;
+begin
+  Result := False;
+  vDataSet := ACampo.DataSet;
+  if (not IsPublishedProp(vDataSet, 'Indexes')) or (not IsValidIdent(ACampo.FieldName)) then
+    Exit;
+  if not CampoTextoSoComNumeros(ACampo) then
+    Exit;
+
+  try
+    SetStrProp(vDataSet, 'IndexFieldNames', '');
+    vIndice := (GetObjectProp(vDataSet, 'Indexes') as TCollection).Add;
+    SetStrProp(vIndice, 'Name', INDICE_NUMERICO);
+    SetStrProp(vIndice, 'Expression',
+      Format('LPAD(%s, %d, ''0'')', [ACampo.FieldName, Max(ACampo.Size, 1)]));
+    if ADecrescente then
+      SetSetProp(vIndice, 'Options', '[soDescending]');
+    SetOrdProp(vIndice, 'Active', Ord(True));
+    SetOrdProp(vIndice, 'Selected', Ord(True));
+    Result := True;
+  except
+    // dataset sem suporte a expressao: volta para a ordem do proprio campo
+    RemoverIndiceNumerico(vDataSet);
+  end;
+end;
+
 procedure TCMTDBGrid.AtualizarSetasTitulo;
 var
   vIndice: Integer;
@@ -551,7 +667,9 @@ begin
   if vDecrescente then
     vIndice := vIndice + ':D';
   try
-    SetStrProp(vDataSet, 'IndexFieldNames', vIndice);
+    RemoverIndiceNumerico(vDataSet);
+    if not OrdenarComoNumero(Column.Field, vDecrescente) then
+      SetStrProp(vDataSet, 'IndexFieldNames', vIndice);
   except
     // dataset que nao aceita o indice (ex.: decrescente fora da FireDAC): fica como estava
     Exit;
